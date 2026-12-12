@@ -8,6 +8,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.concurrent.ExecutorService;
+import com.universalsdk.platform.diagnostics.CrashLog;
 
 public class FirebaseSync {
 
@@ -42,17 +43,27 @@ public class FirebaseSync {
         }
     }
 
-    public JSONObject getLiveConfig() {
-        return liveConfig;
+    public synchronized JSONObject getLiveConfig() {
+        try {
+            return new JSONObject(liveConfig.toString());
+        } catch (Exception e) {
+            CrashLog.record("Firebase config snapshot failed", e);
+            return new JSONObject();
+        }
     }
 
     public void start(ExecutorService pool, SyncCallback callback) {
         if (running || databaseUrl.isEmpty()) return;
+        if (!(databaseUrl.startsWith("https://") || databaseUrl.startsWith("http://"))) {
+            CrashLog.breadcrumb("Firebase sync skipped: invalid database URL");
+            return;
+        }
         running = true;
 
         // Deliver cached config immediately
         if (callback != null && liveConfig.length() > 0) {
-            callback.onConfigUpdated(liveConfig);
+            try { callback.onConfigUpdated(getLiveConfig()); }
+            catch (Exception callbackError) { CrashLog.record("Cached Firebase listener failed", callbackError); }
         }
 
         pool.execute(() -> {
@@ -77,11 +88,14 @@ public class FirebaseSync {
                                     ("put".equals(currentEvent) || "patch".equals(currentEvent))) {
                                 String payload = line.substring(5).trim();
                                 applyEvent(currentEvent, payload);
-                                if (callback != null) callback.onConfigUpdated(liveConfig);
+                    if (callback != null) {
+                        try { callback.onConfigUpdated(getLiveConfig()); } catch (Exception callbackError) { CrashLog.record("Firebase config listener failed", callbackError); }
+                    }
                             }
                         }
                     }
-                } catch (Exception ignored) {
+                } catch (Exception error) {
+                    CrashLog.record("Firebase SSE reconnect", error);
                     try { Thread.sleep(3000); } catch (InterruptedException ie) { break; }
                 } finally {
                     if (conn != null) conn.disconnect();
@@ -145,7 +159,7 @@ public class FirebaseSync {
                 updateNestedPath(liveConfig, path, data);
             }
             storage.set(CACHE_KEY, liveConfig.toString());
-        } catch (Exception ignored) {}
+        } catch (Exception error) { CrashLog.record("Firebase event apply failed", error); }
     }
 
     private void updateNestedPath(JSONObject root, String path, Object value) throws Exception {

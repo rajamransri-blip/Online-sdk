@@ -1,4 +1,4 @@
-name: Build and Release UniversalSDK Test APKs
+name: Build and Release UniversalSDK All-Features APK
 
 on:
   workflow_dispatch:
@@ -30,7 +30,7 @@ env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx2g
 
 jobs:
-  build-test-apks:
+  build-all-features:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout selected branch
@@ -45,12 +45,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build SDK fat AAR
+      - name: Build latest SDK fat AAR
         run: |
           for attempt in 1 2 3; do
-            if ./gradlew :sdk:buildFatAar --no-daemon; then
-              exit 0
-            fi
+            if ./gradlew :sdk:buildFatAar --no-daemon; then exit 0; fi
             echo "SDK AAR build attempt ${attempt} failed; retrying after backoff..."
             sleep $((attempt * 30))
           done
@@ -61,40 +59,30 @@ jobs:
           mkdir -p app/libs
           cp sdk/build/outputs/fat/UniversalSDK-v1.0-fat.aar app/libs/UniversalSDK-fat.aar
 
-      - name: Build Core, Video, Theme, Update, and All APKs
-        run: >-
-          ./gradlew
-          :app:assembleCoreRelease
-          :app:assembleVideoRelease
-          :app:assembleThemeRelease
-          :app:assembleUpdateRelease
-          :app:assembleFullRelease
-          --no-daemon
+      - name: Build single all-features test APK
+        run: ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Rename release APKs
+      - name: Prepare release assets
         run: |
-          mkdir -p release-apks
-          cp app/build/outputs/apk/core/release/*.apk release-apks/UniversalSDK-Core-Test.apk
-          cp app/build/outputs/apk/video/release/*.apk release-apks/UniversalSDK-Video-Test.apk
-          cp app/build/outputs/apk/theme/release/*.apk release-apks/UniversalSDK-Theme-Test.apk
-          cp app/build/outputs/apk/update/release/*.apk release-apks/UniversalSDK-Update-Test.apk
-          cp app/build/outputs/apk/full/release/*.apk release-apks/UniversalSDK-All-Features-Test.apk
-          sha256sum release-apks/*.apk | tee release-apks/SHA256SUMS.txt
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/*.apk release-assets/UniversalSDK-All-Features-Test.apk
+          cp sdk/build/outputs/fat/UniversalSDK-v1.0-fat.aar release-assets/UniversalSDK-latest-fat.aar
+          sha256sum release-assets/*.apk release-assets/*.aar | tee release-assets/SHA256SUMS.txt
 
-      - name: Upload APK artifacts
+      - name: Upload APK and SDK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: universalsdk-test-apks
-          path: release-apks/*
+          name: universalsdk-all-features-release
+          path: release-assets/*
           if-no-files-found: error
 
-      - name: Create GitHub Release with all APKs
+      - name: Create GitHub Release
         if: github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || format('sdk-test-v{0}', github.run_number) }}
-          name: UniversalSDK Test APKs ${{ inputs.release_tag != '' && inputs.release_tag || format('v{0}', github.run_number) }}
+          name: UniversalSDK All Features ${{ inputs.release_tag != '' && inputs.release_tag || format('v{0}', github.run_number) }}
           target_commitish: ${{ github.sha }}
           prerelease: ${{ inputs.prerelease }}
           generate_release_notes: true
-          files: release-apks/*
+          files: release-assets/*

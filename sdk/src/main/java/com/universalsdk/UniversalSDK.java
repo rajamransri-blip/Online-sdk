@@ -12,6 +12,7 @@ import com.universalsdk.platform.backend.FirebaseBackendAdapter;
 import com.universalsdk.platform.backend.SupabaseBackendAdapter;
 import com.universalsdk.platform.backend.CloudinaryBackendAdapter;
 import com.universalsdk.platform.telegram.TelegramVerificationService;
+import com.universalsdk.platform.diagnostics.CrashLog;
 import org.json.JSONObject;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -76,6 +77,11 @@ public class UniversalSDK {
     public static synchronized void init(Object androidContext, String firebaseDbUrl, String nodeId, String authToken) {
         if (initialized) return;
 
+        if (androidContext instanceof android.content.Context) {
+            CrashLog.install((android.content.Context) androidContext);
+            CrashLog.breadcrumb("UniversalSDK init started");
+        }
+
         googleConfig = GoogleServicesParser.load(androidContext);
         String finalDbUrl = (firebaseDbUrl != null && !firebaseDbUrl.trim().isEmpty())
                 ? firebaseDbUrl : googleConfig.firebaseUrl;
@@ -111,6 +117,7 @@ public class UniversalSDK {
         jsBridges.put("sdk", new SdkHelper());
 
         initialized = true;
+        CrashLog.breadcrumb("UniversalSDK initialized; Firebase sync starting");
 
         // Start Realtime SSE Sync with Firebase DB
         firebaseSync.start(pool, latestConfig -> {
@@ -169,6 +176,9 @@ public class UniversalSDK {
     public static StorageHub storage() { return storageHub; }
     public static NetworkHub network() { return networkHub; }
     public static FirebaseSync firebase() { return firebaseSync; }
+    public static boolean isInitialized() { return initialized; }
+    public static String getCrashLog() { return CrashLog.read(); }
+    public static void clearCrashLog() { CrashLog.clear(); }
     public static BackendHub backends() { return backendHub; }
     public static TelegramVerificationService telegram() { return telegramVerification; }
 
