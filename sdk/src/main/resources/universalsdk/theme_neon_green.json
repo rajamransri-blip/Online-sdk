@@ -1,0 +1,16 @@
+{
+  "id": "neon_green",
+  "background": "#050A07",
+  "surface": "#0B1710",
+  "surface_alt": "#10251A",
+  "accent": "#00FF66",
+  "accent_alt": "#B6FF00",
+  "danger": "#FF5370",
+  "warning": "#FFD166",
+  "text": "#F4FFF7",
+  "muted": "#81A98D",
+  "border": "#1B5E37",
+  "radius_dp": 16,
+  "monospace": true,
+  "glow": true
+}

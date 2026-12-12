@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "screen": "dashboard",
+  "theme": "neon_green",
+  "title": "UNIVERSAL CONTROL",
+  "subtitle": "LIVE SDK PLATFORM",
+  "sections": [
+    {"type": "status", "label": "SYSTEM STATUS", "value": "ONLINE", "color": "accent"},
+    {"type": "stat_grid", "items": [
+      {"label": "BACKEND", "value": "CONNECTED"},
+      {"label": "SYNC", "value": "LIVE"},
+      {"label": "SECURITY", "value": "ENABLED"}
+    ]},
+    {"type": "action", "id": "open_video", "label": "OPEN VERIFIED VIDEO", "requires_verification": true},
+    {"type": "action", "id": "check_update", "label": "CHECK FOR UPDATE"}
+  ]
+}

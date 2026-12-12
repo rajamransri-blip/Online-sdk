@@ -15,6 +15,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.universalsdk.UniversalSDK;
+import com.universalsdk.platform.PlatformConfig;
 import org.json.JSONObject;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -42,6 +43,9 @@ public class MainActivity extends Activity {
 
         // 1. Initialize UniversalSDK directly from embedded google-services.json
         UniversalSDK.init(this);
+        UniversalSDK.configurePlatform(new PlatformConfig.Builder()
+                .allowRemoteJs(true)
+                .build());
         UniversalSDK.attachActivity(this);
 
         // 2. Register sample Host Hooks so remote Firebase JS scripts can call into host app

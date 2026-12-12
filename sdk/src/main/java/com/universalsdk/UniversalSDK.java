@@ -6,6 +6,12 @@ import com.universalsdk.core.GoogleServicesParser;
 import com.universalsdk.core.NetworkHub;
 import com.universalsdk.core.StorageHub;
 import com.universalsdk.engine.JsEngine;
+import com.universalsdk.platform.PlatformConfig;
+import com.universalsdk.platform.backend.BackendHub;
+import com.universalsdk.platform.backend.FirebaseBackendAdapter;
+import com.universalsdk.platform.backend.SupabaseBackendAdapter;
+import com.universalsdk.platform.backend.CloudinaryBackendAdapter;
+import com.universalsdk.platform.telegram.TelegramVerificationService;
 import org.json.JSONObject;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -38,6 +44,9 @@ public class UniversalSDK {
     private static EventBus eventBus;
     private static FirebaseSync firebaseSync;
     private static Object uiBridge;
+    private static BackendHub backendHub;
+    private static TelegramVerificationService telegramVerification;
+    private static volatile boolean allowRemoteJs = false;
 
     private static final ExecutorService pool = Executors.newCachedThreadPool();
     private static final List<ConfigListener> configListeners = new CopyOnWriteArrayList<>();
@@ -77,6 +86,7 @@ public class UniversalSDK {
         networkHub = new NetworkHub();
         eventBus = new EventBus();
         firebaseSync = new FirebaseSync(finalDbUrl, finalNodeId, authToken, storageHub, networkHub);
+        backendHub = new BackendHub().register(new FirebaseBackendAdapter(firebaseSync));
 
         // Connect Android UI Bridge safely via reflection (pure Java apps won't crash)
         if (androidContext != null) {
@@ -159,6 +169,23 @@ public class UniversalSDK {
     public static StorageHub storage() { return storageHub; }
     public static NetworkHub network() { return networkHub; }
     public static FirebaseSync firebase() { return firebaseSync; }
+    public static BackendHub backends() { return backendHub; }
+    public static TelegramVerificationService telegram() { return telegramVerification; }
+
+    /** Configure optional services after init. Secrets are runtime values and are never persisted by the SDK. */
+    public static synchronized void configurePlatform(PlatformConfig config) {
+        if (config == null || networkHub == null) return;
+        allowRemoteJs = config.allowRemoteJs;
+        if (config.supabaseUrl != null && !config.supabaseUrl.trim().isEmpty()) {
+            backendHub.register(new SupabaseBackendAdapter(networkHub, config.supabaseUrl, config.supabaseKey));
+        }
+        if (config.cloudinaryCloudName != null && !config.cloudinaryCloudName.trim().isEmpty()) {
+            backendHub.register(new CloudinaryBackendAdapter(networkHub, config.cloudinaryCloudName, config.cloudinaryUploadPreset));
+        }
+        if (config.telegramBotToken != null && !config.telegramBotToken.trim().isEmpty()) {
+            telegramVerification = new TelegramVerificationService(networkHub, config.telegramBotToken, config.telegramChatId, pool);
+        }
+    }
 
     /**
      * Universal Remote Function Caller:
@@ -188,6 +215,10 @@ public class UniversalSDK {
                 String paramsStr = params != null ? params.toString() : "{}";
 
                 if ("js".equalsIgnoreCase(type)) {
+                    if (!allowRemoteJs) {
+                        if (callback != null) callback.onError("Remote JS is disabled by security policy");
+                        return;
+                    }
                     String code = def.optString("code", "");
                     String out = JsEngine.execute(code, paramsStr, jsBridges);
                     if (callback != null) callback.onSuccess(new JSONObject(out));

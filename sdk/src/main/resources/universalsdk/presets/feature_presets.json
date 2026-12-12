@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "video": {"requires_verification": true, "verification_timeout_ms": 120000, "provider": "firebase"},
+  "update": {"mandatory": false, "require_https": true, "title": "SECURITY UPDATE AVAILABLE"},
+  "maintenance": {"title": "SYSTEM MAINTENANCE", "message": "Please try again shortly.", "accent": "#00FF66"}
+}
