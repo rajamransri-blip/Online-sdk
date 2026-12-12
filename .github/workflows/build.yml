@@ -1,0 +1,1386 @@
+name: Generate Sources, Push & Build UniversalSDK (AAR + JAR)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "google-services.json"
+      - ".github/workflows/build.yml"
+      - "sdk/src/**"
+
+permissions:
+  contents: write
+
+jobs:
+  generate-push-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate All UniversalSDK Source & Gradle Files
+        run: |
+          mkdir -p sdk/src/main/java/com/universalsdk/core
+          mkdir -p sdk/src/main/java/com/universalsdk/engine
+          mkdir -p sdk/src/main/java/com/universalsdk/bridge
+          mkdir -p sdk/src/main/resources
+
+          # 1. Embed google-services.json inside classpath resources (works in BOTH .aar and .jar)
+          if [ -f "google-services.json" ]; then
+            cp google-services.json sdk/src/main/resources/google-services.json
+            echo "Found root google-services.json and embedded into SDK resources."
+          elif [ -f "sdk/google-services.json" ]; then
+            cp sdk/google-services.json sdk/src/main/resources/google-services.json
+            echo "Found sdk/google-services.json and embedded into SDK resources."
+          else
+            echo "WARNING: google-services.json not found in repo root. Creating placeholder."
+            cat << 'EOF' > sdk/src/main/resources/google-services.json
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "firebase_url": "https://your-project-default-rtdb.firebaseio.com",
+              "project_id": "your-project",
+              "storage_bucket": "your-project.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:000000000000",
+                  "android_client_info": {
+                    "package_name": "com.universalsdk.defaultapp"
+                  }
+                },
+                "api_key": [
+                  {
+                    "current_key": "REPLACE_WITH_REAL_GOOGLE_SERVICES_JSON"
+                  }
+                ]
+              }
+            ]
+          }
+          EOF
+          fi
+
+          # 2. Root settings.gradle
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "UniversalSDK"
+          include ':sdk'
+          EOF
+
+          # 3. Root build.gradle
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.library' version '8.5.2' apply false
+          }
+          EOF
+
+          # 4. ProGuard consumer rules
+          cat << 'EOF' > sdk/consumer-rules.pro
+          -keep class com.universalsdk.** { *; }
+          -keep class org.mozilla.javascript.** { *; }
+          -dontwarn org.mozilla.javascript.**
+          -dontwarn org.mozilla.classfile.**
+          EOF
+
+          # 5. AndroidManifest.xml
+          cat << 'EOF' > sdk/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+          </manifest>
+          EOF
+
+          # 6. sdk/build.gradle (Builds Fat JAR + Fat AAR with Rhino JS Engine + google-services.json)
+          cat << 'EOF' > sdk/build.gradle
+          plugins {
+              id 'com.android.library'
+          }
+
+          android {
+              namespace 'com.universalsdk'
+              compileSdk 34
+
+              defaultConfig {
+                  minSdk 21
+                  consumerProguardFiles "consumer-rules.pro"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+
+          configurations {
+              embed
+              compileOnly.extendsFrom(embed)
+          }
+
+          dependencies {
+              // Java 8 bytecode compatible Rhino JS engine (~1.4 MB) - works in Android Studio, AndroidIDE, Sketchware Pro & Pure Java
+              embed 'org.mozilla:rhino:1.7.14'
+          }
+
+          tasks.register('extractClassesJar', Copy) {
+              dependsOn 'assembleRelease'
+              from zipTree(layout.buildDirectory.file('outputs/aar/sdk-release.aar'))
+              include 'classes.jar'
+              into layout.buildDirectory.dir('tmp/extracted')
+          }
+
+          tasks.register('buildFatJar', Jar) {
+              dependsOn 'extractClassesJar'
+              archiveFileName = 'UniversalSDK-v1.0-fat.jar'
+              destinationDirectory = layout.buildDirectory.dir('outputs/fat')
+              duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+              from {
+                  zipTree(layout.buildDirectory.file('tmp/extracted/classes.jar').get().asFile)
+              }
+              from('src/main/resources')
+              from {
+                  configurations.embed.collect { it.isDirectory() ? it : zipTree(it) }
+              }
+
+              exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/MANIFEST.MF'
+          }
+
+          tasks.register('buildFatAar', Zip) {
+              dependsOn 'buildFatJar'
+              archiveFileName = 'UniversalSDK-v1.0-fat.aar'
+              destinationDirectory = layout.buildDirectory.dir('outputs/fat')
+              duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+              from(zipTree(layout.buildDirectory.file('outputs/aar/sdk-release.aar'))) {
+                  exclude 'classes.jar'
+              }
+              from(layout.buildDirectory.file('outputs/fat/UniversalSDK-v1.0-fat.jar')) {
+                  rename { 'classes.jar' }
+              }
+          }
+          EOF
+
+          # 7. GoogleServicesParser.java
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/core/GoogleServicesParser.java
+          package com.universalsdk.core;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.lang.reflect.Method;
+          import java.nio.charset.StandardCharsets;
+
+          public class GoogleServicesParser {
+
+              public static class Config {
+                  public String firebaseUrl = "";
+                  public String projectId = "";
+                  public String projectNumber = "";
+                  public String storageBucket = "";
+                  public String apiKey = "";
+                  public String mobileSdkAppId = "";
+                  public String packageName = "default_app";
+                  public String sdkNodeId = "default_app";
+
+                  public JSONObject toJson() {
+                      JSONObject obj = new JSONObject();
+                      try {
+                          obj.put("firebaseUrl", firebaseUrl);
+                          obj.put("projectId", projectId);
+                          obj.put("projectNumber", projectNumber);
+                          obj.put("storageBucket", storageBucket);
+                          obj.put("apiKey", apiKey);
+                          obj.put("mobileSdkAppId", mobileSdkAppId);
+                          obj.put("packageName", packageName);
+                          obj.put("sdkNodeId", sdkNodeId);
+                      } catch (Exception ignored) {}
+                      return obj;
+                  }
+              }
+
+              public static Config load(Object androidContext) {
+                  String raw = readFromClasspath();
+                  if ((raw == null || raw.trim().isEmpty()) && androidContext != null) {
+                      raw = readFromAndroidAssets(androidContext);
+                  }
+                  if (raw == null || raw.trim().isEmpty()) {
+                      return new Config();
+                  }
+                  return parse(raw);
+              }
+
+              private static String readFromClasspath() {
+                  try (InputStream is = GoogleServicesParser.class.getResourceAsStream("/google-services.json")) {
+                      if (is == null) return null;
+                      return readStream(is);
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              private static String readFromAndroidAssets(Object context) {
+                  try {
+                      Method getAssets = context.getClass().getMethod("getAssets");
+                      Object assetManager = getAssets.invoke(context);
+                      Method open = assetManager.getClass().getMethod("open", String.class);
+                      try (InputStream is = (InputStream) open.invoke(assetManager, "google-services.json")) {
+                          return readStream(is);
+                      }
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              private static String readStream(InputStream is) throws Exception {
+                  StringBuilder sb = new StringBuilder();
+                  try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                      String line;
+                      while ((line = br.readLine()) != null) {
+                          sb.append(line).append('\n');
+                      }
+                  }
+                  return sb.toString();
+              }
+
+              public static Config parse(String jsonStr) {
+                  Config cfg = new Config();
+                  try {
+                      JSONObject root = new JSONObject(jsonStr);
+                      JSONObject projectInfo = root.optJSONObject("project_info");
+                      if (projectInfo != null) {
+                          cfg.projectId = projectInfo.optString("project_id", "");
+                          cfg.projectNumber = projectInfo.optString("project_number", "");
+                          cfg.storageBucket = projectInfo.optString("storage_bucket", "");
+                          cfg.firebaseUrl = projectInfo.optString("firebase_url", "");
+                          if (cfg.firebaseUrl.isEmpty() && !cfg.projectId.isEmpty()) {
+                              cfg.firebaseUrl = "https://" + cfg.projectId + "-default-rtdb.firebaseio.com";
+                          }
+                      }
+
+                      JSONArray clients = root.optJSONArray("client");
+                      if (clients != null && clients.length() > 0) {
+                          JSONObject firstClient = clients.optJSONObject(0);
+                          if (firstClient != null) {
+                              JSONObject clientInfo = firstClient.optJSONObject("client_info");
+                              if (clientInfo != null) {
+                                  cfg.mobileSdkAppId = clientInfo.optString("mobilesdk_app_id", "");
+                                  JSONObject androidInfo = clientInfo.optJSONObject("android_client_info");
+                                  if (androidInfo != null) {
+                                      String pkg = androidInfo.optString("package_name", "default_app");
+                                      cfg.packageName = pkg;
+                                      cfg.sdkNodeId = sanitizeFirebaseKey(pkg);
+                                  }
+                              }
+                              JSONArray apiKeys = firstClient.optJSONArray("api_key");
+                              if (apiKeys != null && apiKeys.length() > 0) {
+                                  JSONObject keyObj = apiKeys.optJSONObject(0);
+                                  if (keyObj != null) {
+                                      cfg.apiKey = keyObj.optString("current_key", "");
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  return cfg;
+              }
+
+              public static String sanitizeFirebaseKey(String raw) {
+                  if (raw == null || raw.trim().isEmpty()) return "default_app";
+                  return raw.replaceAll("[.#$\\[\\]/]", "_");
+              }
+          }
+          EOF
+
+          # 8. StorageHub.java (Offline Persistent Key-Value Store)
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/core/StorageHub.java
+          package com.universalsdk.core;
+
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStreamReader;
+          import java.lang.reflect.Method;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Iterator;
+          import java.util.Map;
+          import java.util.concurrent.ConcurrentHashMap;
+
+          public class StorageHub {
+
+              private final Map<String, String> store = new ConcurrentHashMap<>();
+              private File storageFile;
+
+              public StorageHub(Object androidContext) {
+                  File dir = resolveDir(androidContext);
+                  if (dir != null) {
+                      if (!dir.exists()) dir.mkdirs();
+                      storageFile = new File(dir, "universalsdk_storage.json");
+                      loadFromDisk();
+                  }
+              }
+
+              private File resolveDir(Object context) {
+                  if (context != null) {
+                      try {
+                          Method getFilesDir = context.getClass().getMethod("getFilesDir");
+                          Object fileObj = getFilesDir.invoke(context);
+                          if (fileObj instanceof File) return (File) fileObj;
+                      } catch (Exception ignored) {}
+                  }
+                  try {
+                      String home = System.getProperty("java.io.tmpdir", ".");
+                      return new File(home, "universalsdk_data");
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              public void set(String key, String value) {
+                  if (key == null) return;
+                  if (value == null) {
+                      store.remove(key);
+                  } else {
+                      store.put(key, value);
+                  }
+                  saveToDisk();
+              }
+
+              public String get(String key, String fallback) {
+                  if (key == null) return fallback;
+                  String val = store.get(key);
+                  return val != null ? val : fallback;
+              }
+
+              public boolean has(String key) {
+                  return key != null && store.containsKey(key);
+              }
+
+              public void remove(String key) {
+                  if (key != null) {
+                      store.remove(key);
+                      saveToDisk();
+                  }
+              }
+
+              public void clear() {
+                  store.clear();
+                  saveToDisk();
+              }
+
+              public String getAllJson() {
+                  JSONObject obj = new JSONObject();
+                  for (Map.Entry<String, String> e : store.entrySet()) {
+                      try { obj.put(e.getKey(), e.getValue()); } catch (Exception ignored) {}
+                  }
+                  return obj.toString();
+              }
+
+              private synchronized void loadFromDisk() {
+                  if (storageFile == null || !storageFile.exists()) return;
+                  try (BufferedReader br = new BufferedReader(
+                          new InputStreamReader(new FileInputStream(storageFile), StandardCharsets.UTF_8))) {
+                      StringBuilder sb = new StringBuilder();
+                      String line;
+                      while ((line = br.readLine()) != null) sb.append(line);
+                      JSONObject obj = new JSONObject(sb.toString());
+                      Iterator<String> keys = obj.keys();
+                      while (keys.hasNext()) {
+                          String k = keys.next();
+                          store.put(k, obj.optString(k, ""));
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private synchronized void saveToDisk() {
+                  if (storageFile == null) return;
+                  try (FileOutputStream fos = new FileOutputStream(storageFile)) {
+                      fos.write(getAllJson().getBytes(StandardCharsets.UTF_8));
+                  } catch (Exception ignored) {}
+              }
+          }
+          EOF
+
+          # 9. EventBus.java (Cross-Module & Host App Event System)
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/core/EventBus.java
+          package com.universalsdk.core;
+
+          import java.util.List;
+          import java.util.Map;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.CopyOnWriteArrayList;
+
+          public class EventBus {
+
+              public interface Listener {
+                  void onEvent(String eventName, String dataJson);
+              }
+
+              private final Map<String, List<Listener>> map = new ConcurrentHashMap<>();
+
+              public void on(String eventName, Listener listener) {
+                  if (eventName == null || listener == null) return;
+                  List<Listener> list = map.get(eventName);
+                  if (list == null) {
+                      list = new CopyOnWriteArrayList<>();
+                      List<Listener> existing = map.putIfAbsent(eventName, list);
+                      if (existing != null) list = existing;
+                  }
+                  list.add(listener);
+              }
+
+              public void off(String eventName, Listener listener) {
+                  List<Listener> list = map.get(eventName);
+                  if (list != null) list.remove(listener);
+              }
+
+              public void emit(String eventName, String dataJson) {
+                  if (eventName == null) return;
+                  String payload = dataJson != null ? dataJson : "{}";
+                  dispatch(map.get(eventName), eventName, payload);
+                  dispatch(map.get("*"), eventName, payload);
+              }
+
+              private void dispatch(List<Listener> listeners, String eventName, String payload) {
+                  if (listeners == null) return;
+                  for (Listener l : listeners) {
+                      try {
+                          l.onEvent(eventName, payload);
+                      } catch (Exception ignored) {}
+                  }
+              }
+          }
+          EOF
+
+          # 10. NetworkHub.java (Universal HTTP Client for JS & Java)
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/core/NetworkHub.java
+          package com.universalsdk.core;
+
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Iterator;
+
+          public class NetworkHub {
+
+              public String get(String url) {
+                  return request("GET", url, null, null);
+              }
+
+              public String post(String url, String bodyJson) {
+                  return request("POST", url, "{\"Content-Type\":\"application/json\"}", bodyJson);
+              }
+
+              public String request(String method, String urlStr, String headersJson, String body) {
+                  JSONObject result = new JSONObject();
+                  HttpURLConnection conn = null;
+                  try {
+                      conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                      String upperMethod = method != null ? method.toUpperCase() : "GET";
+
+                      if ("PATCH".equals(upperMethod)) {
+                          conn.setRequestMethod("POST");
+                          conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+                      } else {
+                          conn.setRequestMethod(upperMethod);
+                      }
+
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(20000);
+
+                      if (headersJson != null && !headersJson.trim().isEmpty()) {
+                          JSONObject headers = new JSONObject(headersJson);
+                          Iterator<String> keys = headers.keys();
+                          while (keys.hasNext()) {
+                              String k = keys.next();
+                              conn.setRequestProperty(k, headers.optString(k, ""));
+                          }
+                      }
+
+                      if (body != null && ("POST".equals(upperMethod) || "PUT".equals(upperMethod) || "PATCH".equals(upperMethod))) {
+                          conn.setDoOutput(true);
+                          if (conn.getRequestProperty("Content-Type") == null) {
+                              conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                          }
+                          try (OutputStream os = conn.getOutputStream()) {
+                              os.write(body.getBytes(StandardCharsets.UTF_8));
+                          }
+                      }
+
+                      int code = conn.getResponseCode();
+                      InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                      String responseBody = readStream(is);
+
+                      result.put("status", code);
+                      result.put("ok", code >= 200 && code < 300);
+                      result.put("body", responseBody);
+                  } catch (Exception e) {
+                      try {
+                          result.put("status", 0);
+                          result.put("ok", false);
+                          result.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+                          result.put("body", "");
+                      } catch (Exception ignored) {}
+                  } finally {
+                      if (conn != null) conn.disconnect();
+                  }
+                  return result.toString();
+              }
+
+              private String readStream(InputStream is) {
+                  if (is == null) return "";
+                  try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                      StringBuilder sb = new StringBuilder();
+                      String line;
+                      while ((line = br.readLine()) != null) sb.append(line);
+                      return sb.toString();
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
+          }
+          EOF
+
+          # 11. FirebaseSync.java (Realtime SSE + Direct DB Read/Write + Offline Cache)
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/core/FirebaseSync.java
+          package com.universalsdk.core;
+
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Iterator;
+          import java.util.concurrent.ExecutorService;
+
+          public class FirebaseSync {
+
+              public interface SyncCallback {
+                  void onConfigUpdated(JSONObject latestConfig);
+              }
+
+              private static final String CACHE_KEY = "__universalsdk_live_config__";
+
+              private final String databaseUrl;
+              private final String nodeId;
+              private final String authToken;
+              private final StorageHub storage;
+              private final NetworkHub network;
+              private volatile boolean running = false;
+              private volatile JSONObject liveConfig = new JSONObject();
+
+              public FirebaseSync(String dbUrl, String nodeId, String authToken, StorageHub storage, NetworkHub network) {
+                  String clean = dbUrl != null ? dbUrl.trim() : "";
+                  this.databaseUrl = clean.endsWith("/") ? clean.substring(0, clean.length() - 1) : clean;
+                  this.nodeId = (nodeId != null && !nodeId.trim().isEmpty()) ? nodeId.trim() : "default_app";
+                  this.authToken = authToken;
+                  this.storage = storage;
+                  this.network = network;
+
+                  // Load offline cache immediately on boot
+                  String cached = storage.get(CACHE_KEY, null);
+                  if (cached != null) {
+                      try {
+                          this.liveConfig = new JSONObject(cached);
+                      } catch (Exception ignored) {}
+                  }
+              }
+
+              public JSONObject getLiveConfig() {
+                  return liveConfig;
+              }
+
+              public void start(ExecutorService pool, SyncCallback callback) {
+                  if (running || databaseUrl.isEmpty()) return;
+                  running = true;
+
+                  // Deliver cached config immediately
+                  if (callback != null && liveConfig.length() > 0) {
+                      callback.onConfigUpdated(liveConfig);
+                  }
+
+                  pool.execute(() -> {
+                      while (running) {
+                          HttpURLConnection conn = null;
+                          try {
+                              String endpoint = buildUrl("/sdk/" + nodeId);
+                              conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                              conn.setRequestMethod("GET");
+                              conn.setRequestProperty("Accept", "text/event-stream");
+                              conn.setConnectTimeout(15000);
+                              conn.setReadTimeout(0);
+
+                              try (BufferedReader reader = new BufferedReader(
+                                      new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                                  String line;
+                                  String currentEvent = "";
+                                  while (running && (line = reader.readLine()) != null) {
+                                      if (line.startsWith("event:")) {
+                                          currentEvent = line.substring(6).trim();
+                                      } else if (line.startsWith("data:") &&
+                                              ("put".equals(currentEvent) || "patch".equals(currentEvent))) {
+                                          String payload = line.substring(5).trim();
+                                          applyEvent(currentEvent, payload);
+                                          if (callback != null) callback.onConfigUpdated(liveConfig);
+                                      }
+                                  }
+                              }
+                          } catch (Exception ignored) {
+                              try { Thread.sleep(3000); } catch (InterruptedException ie) { break; }
+                          } finally {
+                              if (conn != null) conn.disconnect();
+                          }
+                      }
+                  });
+              }
+
+              public void stop() {
+                  running = false;
+              }
+
+              // Direct Firebase DB CRUD methods (accessible inside JS scripts via fb.get/set/patch/push)
+              public String get(String path) {
+                  return network.request("GET", buildUrl(path), null, null);
+              }
+
+              public String set(String path, String jsonBody) {
+                  return network.request("PUT", buildUrl(path), "{\"Content-Type\":\"application/json\"}", jsonBody);
+              }
+
+              public String patch(String path, String jsonBody) {
+                  return network.request("PATCH", buildUrl(path), "{\"Content-Type\":\"application/json\"}", jsonBody);
+              }
+
+              public String push(String path, String jsonBody) {
+                  return network.request("POST", buildUrl(path), "{\"Content-Type\":\"application/json\"}", jsonBody);
+              }
+
+              public String remove(String path) {
+                  return network.request("DELETE", buildUrl(path), null, null);
+              }
+
+              private String buildUrl(String path) {
+                  String cleanPath = (path == null || path.isEmpty()) ? "/" : path;
+                  if (!cleanPath.startsWith("/")) cleanPath = "/" + cleanPath;
+                  String url = databaseUrl + cleanPath + ".json";
+                  if (authToken != null && !authToken.isEmpty()) {
+                      url += "?auth=" + authToken;
+                  }
+                  return url;
+              }
+
+              private synchronized void applyEvent(String eventType, String jsonStr) {
+                  try {
+                      JSONObject wrapper = new JSONObject(jsonStr);
+                      String path = wrapper.optString("path", "/");
+                      Object data = wrapper.opt("data");
+
+                      if ("/".equals(path)) {
+                          if (data instanceof JSONObject) {
+                              if ("put".equals(eventType)) {
+                                  liveConfig = (JSONObject) data;
+                              } else {
+                                  mergeJson(liveConfig, (JSONObject) data);
+                              }
+                          } else if (data == null || JSONObject.NULL.equals(data)) {
+                              liveConfig = new JSONObject();
+                          }
+                      } else {
+                          updateNestedPath(liveConfig, path, data);
+                      }
+                      storage.set(CACHE_KEY, liveConfig.toString());
+                  } catch (Exception ignored) {}
+              }
+
+              private void updateNestedPath(JSONObject root, String path, Object value) throws Exception {
+                  String[] keys = path.replaceFirst("^/", "").split("/");
+                  JSONObject current = root;
+                  for (int i = 0; i < keys.length - 1; i++) {
+                      JSONObject next = current.optJSONObject(keys[i]);
+                      if (next == null) {
+                          next = new JSONObject();
+                          current.put(keys[i], next);
+                      }
+                      current = next;
+                  }
+                  if (value == null || JSONObject.NULL.equals(value)) {
+                      current.remove(keys[keys.length - 1]);
+                  } else {
+                      current.put(keys[keys.length - 1], value);
+                  }
+              }
+
+              private void mergeJson(JSONObject target, JSONObject source) throws Exception {
+                  Iterator<String> keys = source.keys();
+                  while (keys.hasNext()) {
+                      String k = keys.next();
+                      target.put(k, source.get(k));
+                  }
+              }
+          }
+          EOF
+
+          # 12. JsEngine.java (Embedded Mozilla Rhino JS Engine)
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/engine/JsEngine.java
+          package com.universalsdk.engine;
+
+          import org.mozilla.javascript.Context;
+          import org.mozilla.javascript.Scriptable;
+          import org.mozilla.javascript.ScriptableObject;
+          import java.util.Map;
+
+          public class JsEngine {
+
+              public static String execute(String jsCode, String paramsJson, Map<String, Object> bridges) throws Exception {
+                  Context cx = Context.enter();
+                  try {
+                      // Required for Android ART/Dalvik stability
+                      cx.setOptimizationLevel(-1);
+                      cx.setLanguageVersion(Context.VERSION_ES6);
+
+                      Scriptable scope = cx.initStandardObjects();
+
+                      if (bridges != null) {
+                          for (Map.Entry<String, Object> entry : bridges.entrySet()) {
+                              Object wrapped = Context.javaToJS(entry.getValue(), scope);
+                              ScriptableObject.putProperty(scope, entry.getKey(), wrapped);
+                          }
+                      }
+
+                      ScriptableObject.putProperty(scope, "__PARAMS_RAW__", paramsJson != null ? paramsJson : "{}");
+
+                      String runner =
+                              "var params = {};\n" +
+                              "try { params = JSON.parse(__PARAMS_RAW__); } catch(e) { params = {}; }\n" +
+                              jsCode + "\n" +
+                              "(function() {\n" +
+                              "  var out = (typeof main === 'function') ? main(params) : {};\n" +
+                              "  if (out === undefined || out === null) return '{}';\n" +
+                              "  if (typeof out === 'object') return JSON.stringify(out);\n" +
+                              "  return JSON.stringify({ value: out });\n" +
+                              "})();";
+
+                      Object result = cx.evaluateString(scope, runner, "UniversalSDK_RemoteJS", 1, null);
+                      return Context.toString(result);
+                  } finally {
+                      Context.exit();
+                  }
+              }
+          }
+          EOF
+
+          # 13. AndroidBridge.java (Toast, Dialog, Force Update, WebView Mini-Apps, Auto Activity Tracker)
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/bridge/AndroidBridge.java
+          package com.universalsdk.bridge;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.Application;
+          import android.app.Dialog;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.ViewGroup;
+          import android.view.Window;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+          import com.universalsdk.UniversalSDK;
+          import com.universalsdk.core.EventBus;
+          import org.json.JSONObject;
+          import java.lang.ref.WeakReference;
+
+          public class AndroidBridge {
+
+              private final Context appContext;
+              private final EventBus eventBus;
+              private final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private WeakReference<Activity> currentActivity = new WeakReference<>(null);
+
+              public AndroidBridge(Object contextObj, EventBus eventBus) {
+                  Context ctx = (Context) contextObj;
+                  this.appContext = ctx.getApplicationContext();
+                  this.eventBus = eventBus;
+
+                  if (ctx instanceof Activity) {
+                      this.currentActivity = new WeakReference<>((Activity) ctx);
+                  }
+
+                  if (this.appContext instanceof Application) {
+                      ((Application) this.appContext).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+                          @Override public void onActivityCreated(Activity a, Bundle b) { currentActivity = new WeakReference<>(a); }
+                          @Override public void onActivityStarted(Activity a) { currentActivity = new WeakReference<>(a); }
+                          @Override public void onActivityResumed(Activity a) { currentActivity = new WeakReference<>(a); }
+                          @Override public void onActivityPaused(Activity a) {}
+                          @Override public void onActivityStopped(Activity a) {}
+                          @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+                          @Override public void onActivityDestroyed(Activity a) {}
+                      });
+                  }
+              }
+
+              public void attachActivity(Object activityObj) {
+                  if (activityObj instanceof Activity) {
+                      this.currentActivity = new WeakReference<>((Activity) activityObj);
+                  }
+              }
+
+              public void toast(final String message) {
+                  mainHandler.post(() -> Toast.makeText(appContext, message != null ? message : "", Toast.LENGTH_SHORT).show());
+              }
+
+              public void alert(final String title, final String message, final String okText) {
+                  mainHandler.post(() -> {
+                      Activity act = getActiveActivity();
+                      if (act == null) {
+                          Toast.makeText(appContext, message != null ? message : "", Toast.LENGTH_LONG).show();
+                          return;
+                      }
+                      new AlertDialog.Builder(act)
+                              .setTitle(title != null ? title : "")
+                              .setMessage(message != null ? message : "")
+                              .setPositiveButton(okText != null && !okText.isEmpty() ? okText : "OK", null)
+                              .show();
+                  });
+              }
+
+              public void confirm(final String title, final String message, final String okText, final String cancelText, final String confirmEvent) {
+                  mainHandler.post(() -> {
+                      Activity act = getActiveActivity();
+                      if (act == null) return;
+                      new AlertDialog.Builder(act)
+                              .setTitle(title != null ? title : "")
+                              .setMessage(message != null ? message : "")
+                              .setPositiveButton(okText != null ? okText : "OK", (d, w) -> {
+                                  if (confirmEvent != null && !confirmEvent.isEmpty()) {
+                                      eventBus.emit(confirmEvent, "{\"confirmed\":true}");
+                                  }
+                              })
+                              .setNegativeButton(cancelText != null ? cancelText : "Cancel", null)
+                              .show();
+                  });
+              }
+
+              public void forceUpdate(final String title, final String message, final String downloadUrl) {
+                  mainHandler.post(() -> {
+                      Activity act = getActiveActivity();
+                      if (act == null) return;
+                      new AlertDialog.Builder(act)
+                              .setTitle(title != null ? title : "Update Required")
+                              .setMessage(message != null ? message : "Please update the app to continue.")
+                              .setCancelable(false)
+                              .setPositiveButton("Update Now", (d, w) -> openUrl(downloadUrl))
+                              .show();
+                  });
+              }
+
+              public void openUrl(final String url) {
+                  if (url == null || url.trim().isEmpty()) return;
+                  mainHandler.post(() -> {
+                      try {
+                          Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          appContext.startActivity(intent);
+                      } catch (Exception ignored) {}
+                  });
+              }
+
+              public void openWebApp(final String title, final String htmlOrUrl) {
+                  mainHandler.post(() -> {
+                      Activity act = getActiveActivity();
+                      if (act == null || htmlOrUrl == null) return;
+
+                      final Dialog dialog = new Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+                      dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+                      WebView webView = new WebView(act);
+                      webView.setLayoutParams(new ViewGroup.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT,
+                              ViewGroup.LayoutParams.MATCH_PARENT));
+
+                      WebSettings settings = webView.getSettings();
+                      settings.setJavaScriptEnabled(true);
+                      settings.setDomStorageEnabled(true);
+                      webView.setWebViewClient(new WebViewClient());
+                      webView.setWebChromeClient(new WebChromeClient());
+                      webView.addJavascriptInterface(new WebAppJsBridge(dialog, webView), "UniversalSDK");
+
+                      if (htmlOrUrl.startsWith("http://") || htmlOrUrl.startsWith("https://")) {
+                          webView.loadUrl(htmlOrUrl);
+                      } else {
+                          webView.loadDataWithBaseURL("https://universalsdk.local/", htmlOrUrl, "text/html", "UTF-8", null);
+                      }
+
+                      dialog.setContentView(webView);
+                      dialog.show();
+                  });
+              }
+
+              public String getDeviceInfo() {
+                  JSONObject obj = new JSONObject();
+                  try {
+                      obj.put("platform", "android");
+                      obj.put("brand", Build.BRAND);
+                      obj.put("model", Build.MODEL);
+                      obj.put("sdkInt", Build.VERSION.SDK_INT);
+                      obj.put("packageName", appContext.getPackageName());
+                  } catch (Exception ignored) {}
+                  return obj.toString();
+              }
+
+              private Activity getActiveActivity() {
+                  Activity act = currentActivity.get();
+                  if (act == null || act.isFinishing()) return null;
+                  return act;
+              }
+
+              private class WebAppJsBridge {
+                  private final Dialog dialog;
+                  private final WebView webView;
+
+                  WebAppJsBridge(Dialog dialog, WebView webView) {
+                      this.dialog = dialog;
+                      this.webView = webView;
+                  }
+
+                  @JavascriptInterface
+                  public void toast(String msg) {
+                      AndroidBridge.this.toast(msg);
+                  }
+
+                  @JavascriptInterface
+                  public void emit(String eventName, String jsonPayload) {
+                      eventBus.emit(eventName, jsonPayload);
+                  }
+
+                  @JavascriptInterface
+                  public void close() {
+                      mainHandler.post(() -> {
+                          if (dialog.isShowing()) dialog.dismiss();
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void call(String fnName, String paramsJson, final String jsCallbackName) {
+                      try {
+                          JSONObject params = (paramsJson != null && !paramsJson.isEmpty())
+                                  ? new JSONObject(paramsJson) : new JSONObject();
+                          UniversalSDK.call(fnName, params, new UniversalSDK.Callback() {
+                              @Override
+                              public void onSuccess(JSONObject result) {
+                                  deliver(jsCallbackName, result.toString());
+                              }
+
+                              @Override
+                              public void onError(String error) {
+                                  deliver(jsCallbackName, "{\"error\":\"" + error.replace("\"", "\\\"") + "\"}");
+                              }
+                          });
+                      } catch (Exception e) {
+                          deliver(jsCallbackName, "{\"error\":\"" + e.getMessage() + "\"}");
+                      }
+                  }
+
+                  private void deliver(final String fn, final String json) {
+                      if (fn == null || fn.isEmpty()) return;
+                      mainHandler.post(() -> webView.evaluateJavascript(fn + "(" + json + ");", null));
+                  }
+              }
+          }
+          EOF
+
+          # 14. UniversalSDK.java (Main All-Points-Connected Hub)
+          cat << 'EOF' > sdk/src/main/java/com/universalsdk/UniversalSDK.java
+          package com.universalsdk;
+
+          import com.universalsdk.core.EventBus;
+          import com.universalsdk.core.FirebaseSync;
+          import com.universalsdk.core.GoogleServicesParser;
+          import com.universalsdk.core.NetworkHub;
+          import com.universalsdk.core.StorageHub;
+          import com.universalsdk.engine.JsEngine;
+          import org.json.JSONObject;
+          import java.lang.reflect.Method;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.CopyOnWriteArrayList;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          public class UniversalSDK {
+
+              public interface Callback {
+                  void onSuccess(JSONObject result);
+                  void onError(String error);
+              }
+
+              public interface ConfigListener {
+                  void onUpdated(JSONObject latestConfig);
+              }
+
+              public interface HostHook {
+                  String onInvoke(String payloadJson) throws Exception;
+              }
+
+              private static volatile boolean initialized = false;
+              private static GoogleServicesParser.Config googleConfig = new GoogleServicesParser.Config();
+              private static StorageHub storageHub;
+              private static NetworkHub networkHub;
+              private static EventBus eventBus;
+              private static FirebaseSync firebaseSync;
+              private static Object uiBridge;
+
+              private static final ExecutorService pool = Executors.newCachedThreadPool();
+              private static final List<ConfigListener> configListeners = new CopyOnWriteArrayList<>();
+              private static final Map<String, HostHook> hostHooks = new ConcurrentHashMap<>();
+              private static final Map<String, Object> jsBridges = new ConcurrentHashMap<>();
+              private static final Set<String> executedAutoActions = ConcurrentHashMap.newKeySet();
+
+              /**
+               * Zero-Config Init: Automatically reads google-services.json embedded inside the SDK!
+               */
+              public static synchronized void init(Object androidContext) {
+                  GoogleServicesParser.Config cfg = GoogleServicesParser.load(androidContext);
+                  init(androidContext, cfg.firebaseUrl, cfg.sdkNodeId, null);
+              }
+
+              /**
+               * Auto Firebase URL from google-services.json + Custom App/Node ID
+               */
+              public static synchronized void init(Object androidContext, String customNodeId) {
+                  GoogleServicesParser.Config cfg = GoogleServicesParser.load(androidContext);
+                  init(androidContext, cfg.firebaseUrl, customNodeId, null);
+              }
+
+              /**
+               * Full Manual Override Init (works on Android AND Pure Java)
+               */
+              public static synchronized void init(Object androidContext, String firebaseDbUrl, String nodeId, String authToken) {
+                  if (initialized) return;
+
+                  googleConfig = GoogleServicesParser.load(androidContext);
+                  String finalDbUrl = (firebaseDbUrl != null && !firebaseDbUrl.trim().isEmpty())
+                          ? firebaseDbUrl : googleConfig.firebaseUrl;
+                  String finalNodeId = (nodeId != null && !nodeId.trim().isEmpty())
+                          ? GoogleServicesParser.sanitizeFirebaseKey(nodeId) : googleConfig.sdkNodeId;
+
+                  storageHub = new StorageHub(androidContext);
+                  networkHub = new NetworkHub();
+                  eventBus = new EventBus();
+                  firebaseSync = new FirebaseSync(finalDbUrl, finalNodeId, authToken, storageHub, networkHub);
+
+                  // Connect Android UI Bridge safely via reflection (pure Java apps won't crash)
+                  if (androidContext != null) {
+                      try {
+                          Class<?> cls = Class.forName("com.universalsdk.bridge.AndroidBridge");
+                          uiBridge = cls.getDeclaredConstructor(Object.class, EventBus.class)
+                                  .newInstance(androidContext, eventBus);
+                      } catch (Exception ignored) {
+                          uiBridge = new NoOpUiBridge();
+                      }
+                  } else {
+                      uiBridge = new NoOpUiBridge();
+                  }
+
+                  // Wire ALL 6 core points into the embedded JS Engine
+                  jsBridges.put("net", networkHub);
+                  jsBridges.put("storage", storageHub);
+                  jsBridges.put("events", eventBus);
+                  jsBridges.put("fb", firebaseSync);
+                  jsBridges.put("ui", uiBridge);
+                  jsBridges.put("host", new HostInvoker());
+                  jsBridges.put("sdk", new SdkHelper());
+
+                  initialized = true;
+
+                  // Start Realtime SSE Sync with Firebase DB
+                  firebaseSync.start(pool, latestConfig -> {
+                      for (ConfigListener l : configListeners) {
+                          try { l.onUpdated(latestConfig); } catch (Exception ignored) {}
+                      }
+                      eventBus.emit("sdk_config_updated", latestConfig.toString());
+                      processAutoActions(latestConfig);
+                  });
+              }
+
+              public static void attachActivity(Object activity) {
+                  if (uiBridge == null || activity == null) return;
+                  try {
+                      Method m = uiBridge.getClass().getMethod("attachActivity", Object.class);
+                      m.invoke(uiBridge, activity);
+                  } catch (Exception ignored) {}
+              }
+
+              public static void registerHook(String hookName, HostHook hook) {
+                  if (hookName != null && hook != null) hostHooks.put(hookName, hook);
+              }
+
+              public static void addConfigListener(ConfigListener listener) {
+                  if (listener != null) configListeners.add(listener);
+              }
+
+              public static void on(String eventName, EventBus.Listener listener) {
+                  if (eventBus != null) eventBus.on(eventName, listener);
+              }
+
+              public static void emit(String eventName, String dataJson) {
+                  if (eventBus != null) eventBus.emit(eventName, dataJson);
+              }
+
+              public static boolean isFeatureEnabled(String flagName) {
+                  JSONObject cfg = getRawConfig();
+                  JSONObject features = cfg.optJSONObject("features");
+                  return features != null && features.optBoolean(flagName, false);
+              }
+
+              public static String getConfig(String key, String fallback) {
+                  JSONObject cfg = getRawConfig();
+                  JSONObject settings = cfg.optJSONObject("config");
+                  return settings != null ? settings.optString(key, fallback) : fallback;
+              }
+
+              public static JSONObject getRawConfig() {
+                  return firebaseSync != null ? firebaseSync.getLiveConfig() : new JSONObject();
+              }
+
+              public static JSONObject getGoogleServicesInfo() {
+                  return googleConfig.toJson();
+              }
+
+              public static StorageHub storage() { return storageHub; }
+              public static NetworkHub network() { return networkHub; }
+              public static FirebaseSync firebase() { return firebaseSync; }
+
+              /**
+               * Universal Remote Function Caller:
+               * Supports types: "js" (local Rhino JS), "remote" (HTTP POST), "static" (JSON), "ui" (native UI action)
+               */
+              public static void call(String fnName, JSONObject params, Callback callback) {
+                  if (!initialized) {
+                      if (callback != null) callback.onError("UniversalSDK not initialized. Call UniversalSDK.init() first.");
+                      return;
+                  }
+
+                  pool.execute(() -> {
+                      try {
+                          JSONObject functions = getRawConfig().optJSONObject("functions");
+                          if (functions == null || !functions.has(fnName)) {
+                              if (callback != null) callback.onError("Function not found: " + fnName);
+                              return;
+                          }
+
+                          JSONObject def = functions.getJSONObject(fnName);
+                          if (!def.optBoolean("enabled", true)) {
+                              if (callback != null) callback.onError("Function disabled remotely: " + fnName);
+                              return;
+                          }
+
+                          String type = def.optString("type", "static");
+                          String paramsStr = params != null ? params.toString() : "{}";
+
+                          if ("js".equalsIgnoreCase(type)) {
+                              String code = def.optString("code", "");
+                              String out = JsEngine.execute(code, paramsStr, jsBridges);
+                              if (callback != null) callback.onSuccess(new JSONObject(out));
+                          } else if ("remote".equalsIgnoreCase(type)) {
+                              String url = def.optString("url", "");
+                              String resp = networkHub.post(url, paramsStr);
+                              if (callback != null) callback.onSuccess(new JSONObject(resp));
+                          } else if ("static".equalsIgnoreCase(type)) {
+                              JSONObject res = def.optJSONObject("response");
+                              if (callback != null) callback.onSuccess(res != null ? res : new JSONObject());
+                          } else if ("ui".equalsIgnoreCase(type)) {
+                              executeUiAction(def);
+                              if (callback != null) callback.onSuccess(new JSONObject().put("status", "ui_triggered"));
+                          } else {
+                              if (callback != null) callback.onError("Unsupported function type: " + type);
+                          }
+                      } catch (Exception e) {
+                          if (callback != null) callback.onError("Execution error: " + e.getMessage());
+                      }
+                  });
+              }
+
+              private static void processAutoActions(JSONObject config) {
+                  JSONObject auto = config.optJSONObject("auto_actions");
+                  if (auto == null) return;
+
+                  // 1. Remote Force Update Check
+                  JSONObject fu = auto.optJSONObject("force_update");
+                  if (fu != null && fu.optBoolean("enabled", false)) {
+                      String id = "fu_" + fu.optString("id", "v1");
+                      if (executedAutoActions.add(id)) {
+                          invokeUi("forceUpdate",
+                                  new Class<?>[]{String.class, String.class, String.class},
+                                  new Object[]{fu.optString("title", "Update Required"),
+                                          fu.optString("message", "New version available."),
+                                          fu.optString("url", "")});
+                      }
+                  }
+
+                  // 2. Startup Remote JS Script
+                  JSONObject startupJs = auto.optJSONObject("startup_js");
+                  if (startupJs != null && startupJs.optBoolean("enabled", false)) {
+                      String id = "js_" + startupJs.optString("id", "1");
+                      if (executedAutoActions.add(id)) {
+                          final String code = startupJs.optString("code", "");
+                          if (!code.isEmpty()) {
+                              pool.execute(() -> {
+                                  try { JsEngine.execute(code, "{}", jsBridges); } catch (Exception ignored) {}
+                              });
+                          }
+                      }
+                  }
+              }
+
+              private static void executeUiAction(JSONObject def) {
+                  String action = def.optString("action", "toast");
+                  if ("toast".equalsIgnoreCase(action)) {
+                      invokeUi("toast", new Class<?>[]{String.class}, new Object[]{def.optString("message", "")});
+                  } else if ("alert".equalsIgnoreCase(action)) {
+                      invokeUi("alert", new Class<?>[]{String.class, String.class, String.class},
+                              new Object[]{def.optString("title", ""), def.optString("message", ""), def.optString("okText", "OK")});
+                  } else if ("webapp".equalsIgnoreCase(action)) {
+                      invokeUi("openWebApp", new Class<?>[]{String.class, String.class},
+                              new Object[]{def.optString("title", ""), def.optString("content", "")});
+                  } else if ("url".equalsIgnoreCase(action)) {
+                      invokeUi("openUrl", new Class<?>[]{String.class}, new Object[]{def.optString("url", "")});
+                  }
+              }
+
+              private static void invokeUi(String method, Class<?>[] types, Object[] args) {
+                  if (uiBridge == null) return;
+                  try {
+                      Method m = uiBridge.getClass().getMethod(method, types);
+                      m.invoke(uiBridge, args);
+                  } catch (Exception ignored) {}
+              }
+
+              public static class HostInvoker {
+                  public String invoke(String hookName, String jsonPayload) {
+                      HostHook hook = hostHooks.get(hookName);
+                      if (hook == null) return "{\"error\":\"Hook not registered: " + hookName + "\"}";
+                      try {
+                          return hook.onInvoke(jsonPayload != null ? jsonPayload : "{}");
+                      } catch (Exception e) {
+                          return "{\"error\":\"" + e.getMessage() + "\"}";
+                      }
+                  }
+              }
+
+              public static class SdkHelper {
+                  public String getConfig(String key, String fallback) {
+                      return UniversalSDK.getConfig(key, fallback);
+                  }
+
+                  public boolean isFeatureEnabled(String flag) {
+                      return UniversalSDK.isFeatureEnabled(flag);
+                  }
+
+                  public String getGoogleInfo() {
+                      return UniversalSDK.getGoogleServicesInfo().toString();
+                  }
+              }
+
+              public static class NoOpUiBridge {
+                  public void attachActivity(Object a) {}
+                  public void toast(String msg) { System.out.println("[UniversalSDK Toast] " + msg); }
+                  public void alert(String t, String m, String ok) { System.out.println("[UniversalSDK Alert] " + t + ": " + m); }
+                  public void confirm(String t, String m, String ok, String c, String ev) {}
+                  public void forceUpdate(String t, String m, String u) {}
+                  public void openUrl(String u) {}
+                  public void openWebApp(String t, String content) {}
+                  public String getDeviceInfo() { return "{\"platform\":\"jvm\"}"; }
+              }
+          }
+          EOF
+
+      - name: Commit and Push All Generated Sources to GitHub Repo First
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add settings.gradle build.gradle sdk/
+          if [ -n "$(git status --porcelain)" ]; then
+            git commit -m "chore: generate and sync UniversalSDK sources [skip ci]"
+            git push origin HEAD
+            echo "All SDK sources pushed to GitHub repo successfully!"
+          else
+            echo "Sources already up to date in repo."
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Fat AAR and Fat JAR
+        run: |
+          gradle :sdk:buildFatAar --no-daemon --stacktrace
+          ls -lh sdk/build/outputs/fat/
+
+      - name: Upload SDK Artifacts (AAR + JAR)
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniversalSDK-v1.0-Fat-Release
+          path: |
+            sdk/build/outputs/fat/UniversalSDK-v1.0-fat.aar
+            sdk/build/outputs/fat/UniversalSDK-v1.0-fat.jar
+
+      - name: Publish GitHub Release with AAR & JAR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" \
+            sdk/build/outputs/fat/UniversalSDK-v1.0-fat.aar \
+            sdk/build/outputs/fat/UniversalSDK-v1.0-fat.jar \
+            --title "UniversalSDK $TAG (Fat AAR + JAR)" \
+            --notes "Auto-built UniversalSDK with embedded google-services.json, Mozilla Rhino JS Engine, Firebase Live Sync, Offline Cache, NetworkHub, StorageHub, EventBus, and Android UI/WebView Bridge."
