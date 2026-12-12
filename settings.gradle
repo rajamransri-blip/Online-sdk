@@ -13,4 +13,9 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "UniversalSDK"
-include ':sdk'
+if (file("sdk").exists()) {
+    include ':sdk'
+}
+if (file("app").exists()) {
+    include ':app'
+}
