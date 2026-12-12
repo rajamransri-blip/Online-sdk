@@ -6,6 +6,50 @@ android {
     namespace 'com.universalsdk.testapp'
     compileSdk 34
 
+    buildFeatures {
+        buildConfig true
+    }
+
+    flavorDimensions += "feature"
+
+    productFlavors {
+        core {
+            dimension "feature"
+            applicationIdSuffix ".core"
+            versionNameSuffix "-core"
+            buildConfigField "String", "SDK_VARIANT", '"core"'
+            resValue "string", "app_name", "UniversalSDK Core Test"
+        }
+        video {
+            dimension "feature"
+            applicationIdSuffix ".video"
+            versionNameSuffix "-video"
+            buildConfigField "String", "SDK_VARIANT", '"video"'
+            resValue "string", "app_name", "UniversalSDK Video Test"
+        }
+        theme {
+            dimension "feature"
+            applicationIdSuffix ".theme"
+            versionNameSuffix "-theme"
+            buildConfigField "String", "SDK_VARIANT", '"theme"'
+            resValue "string", "app_name", "UniversalSDK Theme Test"
+        }
+        update {
+            dimension "feature"
+            applicationIdSuffix ".update"
+            versionNameSuffix "-update"
+            buildConfigField "String", "SDK_VARIANT", '"update"'
+            resValue "string", "app_name", "UniversalSDK Update Test"
+        }
+        all {
+            dimension "feature"
+            applicationIdSuffix ".all"
+            versionNameSuffix "-all"
+            buildConfigField "String", "SDK_VARIANT", '"all"'
+            resValue "string", "app_name", "UniversalSDK All Features Test"
+        }
+    }
+
     defaultConfig {
         applicationId "com.universalsdk.testapp"
         minSdk 21
