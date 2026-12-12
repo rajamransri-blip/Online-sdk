@@ -49,7 +49,9 @@ jobs:
         run: ./gradlew :sdk:buildFatAar --no-daemon
 
       - name: Provide SDK AAR to demo app
-        run: cp sdk/build/outputs/fat/UniversalSDK-v1.0-fat.aar app/libs/UniversalSDK-fat.aar
+        run: |
+          mkdir -p app/libs
+          cp sdk/build/outputs/fat/UniversalSDK-v1.0-fat.aar app/libs/UniversalSDK-fat.aar
 
       - name: Build Core, Video, Theme, Update, and All APKs
         run: >-
