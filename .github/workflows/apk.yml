@@ -68,7 +68,7 @@ jobs:
           :app:assembleVideoRelease
           :app:assembleThemeRelease
           :app:assembleUpdateRelease
-          :app:assembleAllRelease
+          :app:assembleFullRelease
           --no-daemon
 
       - name: Rename release APKs
@@ -78,7 +78,7 @@ jobs:
           cp app/build/outputs/apk/video/release/*.apk release-apks/UniversalSDK-Video-Test.apk
           cp app/build/outputs/apk/theme/release/*.apk release-apks/UniversalSDK-Theme-Test.apk
           cp app/build/outputs/apk/update/release/*.apk release-apks/UniversalSDK-Update-Test.apk
-          cp app/build/outputs/apk/all/release/*.apk release-apks/UniversalSDK-All-Features-Test.apk
+          cp app/build/outputs/apk/full/release/*.apk release-apks/UniversalSDK-All-Features-Test.apk
           sha256sum release-apks/*.apk | tee release-apks/SHA256SUMS.txt
 
       - name: Upload APK artifacts

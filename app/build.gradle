@@ -41,7 +41,7 @@ android {
             buildConfigField "String", "SDK_VARIANT", '"update"'
             resValue "string", "app_name", "UniversalSDK Update Test"
         }
-        all {
+        full {
             dimension "feature"
             applicationIdSuffix ".all"
             versionNameSuffix "-all"
