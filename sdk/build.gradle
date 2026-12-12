@@ -29,8 +29,8 @@ configurations {
 }
 
 dependencies {
-    // Java 8 bytecode compatible Rhino JS engine (~1.4 MB) - works in Android Studio, AndroidIDE, Sketchware Pro & Pure Java
-    embed 'org.mozilla:rhino:1.7.14'
+    // Vendored to avoid transient Maven Central rate limits and keep the fat AAR reproducible.
+    embed files('libs/rhino-1.7.14.jar')
 }
 
 tasks.register('extractClassesJar', Copy) {
