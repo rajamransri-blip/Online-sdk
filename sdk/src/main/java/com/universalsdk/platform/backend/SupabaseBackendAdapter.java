@@ -25,9 +25,9 @@ public final class SupabaseBackendAdapter implements BackendAdapter {
     @Override public String remove(String path) { return request("DELETE", path, null); }
 
     private String request(String method, String path, String body) {
-        if (network == null || baseUrl.equals("/rest/v1")) return error(name(), "Supabase URL is not configured");
+        if (network == null || baseUrl.equals("/rest/v1")) return BackendAdapter.error(name(), "Supabase URL is not configured");
         String cleanPath = path == null ? "" : path.trim().replaceFirst("^/+", "");
-        if (cleanPath.isEmpty()) return error(name(), "Supabase table/path is required");
+        if (cleanPath.isEmpty()) return BackendAdapter.error(name(), "Supabase table/path is required");
         String headers = "{\"apikey\":\"" + escape(apiKey) + "\",\"Authorization\":\"Bearer " + escape(apiKey) + "\",\"Content-Type\":\"application/json\",\"Prefer\":\"return=representation\"}";
         return network.request(method, baseUrl + "/" + cleanPath, headers, body);
     }

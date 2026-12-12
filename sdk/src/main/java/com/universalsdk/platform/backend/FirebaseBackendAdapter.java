@@ -7,8 +7,8 @@ public final class FirebaseBackendAdapter implements BackendAdapter {
     private final FirebaseSync firebase;
     public FirebaseBackendAdapter(FirebaseSync firebase) { this.firebase = firebase; }
     @Override public String name() { return "firebase"; }
-    @Override public String get(String path) { return firebase == null ? error(name(), "Firebase is not configured") : firebase.get(path); }
-    @Override public String set(String path, String body) { return firebase == null ? error(name(), "Firebase is not configured") : firebase.set(path, body); }
-    @Override public String patch(String path, String body) { return firebase == null ? error(name(), "Firebase is not configured") : firebase.patch(path, body); }
-    @Override public String remove(String path) { return firebase == null ? error(name(), "Firebase is not configured") : firebase.remove(path); }
+    @Override public String get(String path) { return firebase == null ? BackendAdapter.error(name(), "Firebase is not configured") : firebase.get(path); }
+    @Override public String set(String path, String body) { return firebase == null ? BackendAdapter.error(name(), "Firebase is not configured") : firebase.set(path, body); }
+    @Override public String patch(String path, String body) { return firebase == null ? BackendAdapter.error(name(), "Firebase is not configured") : firebase.patch(path, body); }
+    @Override public String remove(String path) { return firebase == null ? BackendAdapter.error(name(), "Firebase is not configured") : firebase.remove(path); }
 }

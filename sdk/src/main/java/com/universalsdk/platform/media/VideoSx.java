@@ -20,7 +20,7 @@ public final class VideoSx {
         Runnable open = () -> activity.runOnUiThread(() -> {
             VideoView video = new VideoView(activity); video.setBackgroundColor(Color.BLACK); video.setVideoURI(Uri.parse(config.url));
             MediaController controls = new MediaController(activity); controls.setAnchorView(video); video.setMediaController(controls);
-            FrameLayout root = new FrameLayout(activity); root.setGravity(Gravity.CENTER); root.addView(video, new FrameLayout.LayoutParams(-1, -1));
+            FrameLayout root = new FrameLayout(activity); FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(-1, -1); layout.gravity = Gravity.CENTER; root.addView(video, layout);
             activity.setContentView(root); video.setOnPreparedListener(mp -> video.start());
         });
         if (!config.requireVerification) { open.run(); return; }
