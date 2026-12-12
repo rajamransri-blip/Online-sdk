@@ -1,1 +1,69 @@
-jj
+{
+  "project_info": {
+    "project_number": "271215088478",
+    "firebase_url": "https://permission-f764e-default-rtdb.firebaseio.com",
+    "project_id": "permission-f764e",
+    "storage_bucket": "permission-f764e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:271215088478:android:2609a43135b01b1922f5cf",
+        "android_client_info": {
+          "package_name": "com.mesell"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "271215088478-p0kflvbfjm6176767ius3tggao8ncngp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAHwuySyQ9ocFtslOfvSl8lyDxPhjd50PY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "271215088478-p0kflvbfjm6176767ius3tggao8ncngp.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:271215088478:android:b4237394cdf04ac622f5cf",
+        "android_client_info": {
+          "package_name": "com.permission"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "271215088478-p0kflvbfjm6176767ius3tggao8ncngp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAHwuySyQ9ocFtslOfvSl8lyDxPhjd50PY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "271215088478-p0kflvbfjm6176767ius3tggao8ncngp.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
