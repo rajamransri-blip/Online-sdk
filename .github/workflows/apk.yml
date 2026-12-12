@@ -46,7 +46,15 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build SDK fat AAR
-        run: ./gradlew :sdk:buildFatAar --no-daemon
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew :sdk:buildFatAar --no-daemon; then
+              exit 0
+            fi
+            echo "SDK AAR build attempt ${attempt} failed; retrying after backoff..."
+            sleep $((attempt * 30))
+          done
+          exit 1
 
       - name: Provide SDK AAR to demo app
         run: |
